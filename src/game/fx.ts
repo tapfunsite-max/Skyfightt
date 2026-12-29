@@ -360,3 +360,54 @@ export class Missiles {
   kill(m: Missile, boom: boolean) { m.active = false; m.mesh.visible = false; m.trail = -1; if (boom) { _d.copy(m.vel).multiplyScalar(0.12); this.fx.explosion(m.pos, _d, 0.5); } }
   shift(dx: number, dz: number) { for (const m of this.list) { m.pos.x -= dx; m.pos.z -= dz; } for (const f of this.flares) { f.pos.x -= dx; f.pos.z -= dz; } }
 }
+
+/** Transonic shock: a vapour shell that clings to the airframe with its apex at the nose, plus expanding
+ *  pressure ripples behind it. Driven by the afterburner level and Mach number, so it blooms exactly as the
+ *  jet goes through the barrier and fades once it is comfortably supersonic. */
+export class MachFX {
+  mesh: THREE.Mesh; mat: THREE.ShaderMaterial; i = 0;
+  constructor() {
+    const g = new THREE.ConeGeometry(1, 1, 44, 6, true);
+    g.rotateX(-Math.PI / 2); // apex forward (-Z), base aft (+Z)
+    this.mat = new THREE.ShaderMaterial({
+      uniforms: { uI: { value: 0 }, uT: { value: 0 } },
+      vertexShader: /* glsl */`
+        varying vec3 vN; varying vec3 vV; varying float vZ;
+        void main(){
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vN = normalize(mat3(modelMatrix) * normal);
+          vV = normalize(cameraPosition - wp.xyz);
+          vZ = uv.y; // 0 at the apex, 1 at the open end
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }`,
+      fragmentShader: /* glsl */`
+        uniform float uI; uniform float uT; varying vec3 vN; varying vec3 vV; varying float vZ;
+        void main(){
+          float rim = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.1);
+          float body = smoothstep(0.0, 0.3, vZ) * smoothstep(1.0, 0.66, vZ);
+          float shimmer = 0.74 + 0.26 * sin(vZ * 22.0 - uT * 11.0);
+          float a = rim * body * shimmer * uI;
+          gl_FragColor = vec4(vec3(0.82, 0.92, 1.0) * a, a);
+        }`,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    });
+    this.mesh = new THREE.Mesh(g, this.mat);
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = 9; this.mesh.visible = false;
+  }
+  /** ab = afterburner 0..1, mach = current Mach. Returns the strength actually shown (0..1). */
+  update(ab: number, mach: number, dt: number, time: number) {
+    const bell = Math.max(0, 1 - Math.abs(mach - 1.04) / 0.55); // peaks as the jet goes through the barrier
+    const over = Math.min(1, Math.max(0, (mach - 1.0) / 0.15)) * 0.45; // and a steady shell once supersonic
+    const trans = Math.max(bell, over);
+    const want = Math.min(1, Math.max(0, ab - 0.08) * 1.25) * trans;
+    this.i += (want - this.i) * Math.min(1, dt * 7);
+    this.mesh.visible = this.i > 0.015;
+    if (this.mesh.visible) {
+      const h = 9.5 + trans * 4.5, r = 1.9 + trans * 2.6; // hugs the fuselage, flares as the cone opens
+      this.mesh.scale.set(r, r, h);
+      this.mesh.position.set(0, 0.1, -5.3 + h * 0.5);
+      this.mat.uniforms.uI.value = this.i * 0.9; this.mat.uniforms.uT.value = time;
+    }
+    return this.i;
+  }
+}
