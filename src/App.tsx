@@ -66,6 +66,13 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, run]);
 
+  // keep the highlighted operation visible when it changes (keyboard, double-click, next op)
+  useEffect(() => {
+    if (screen !== 'menu' || panel !== 'campaign') return;
+    const el = document.querySelector(`[data-mission="${selected.id}"]`) as HTMLElement | null;
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [selected, panel, screen]);
+
   const map = (dx: number, dy: number): [number, number] => rot ? [dy, -dx] : [dx, dy];
   const stick = useRef({ id: -1, ox: 0, oy: 0 }), look = useRef({ id: -1, ox: 0, oy: 0, sx: 0, sy: 0 }), gunP = useRef({ x: 0, y: 0 });
   const knob = useRef<HTMLDivElement>(null), base = useRef<HTMLDivElement>(null), thrFill = useRef<HTMLDivElement>(null), SR = 54;
@@ -148,8 +155,8 @@ export default function App() {
               <div className="menu-in text-[10px] font-medium uppercase tracking-[0.38em] text-white/55">Single-player air combat</div>
               <div className="flex items-center gap-2 text-[9px] uppercase tracking-[0.22em] text-white/50"><span className={`h-1.5 w-1.5 rounded-full ${ui.phase === 'attract' ? 'bg-red-400' : 'bg-white/30'}`} />{ui.phase === 'attract' ? 'Live combat' : 'Preparing airspace'}</div>
             </header>
-            <div className="flex min-h-0 flex-1 items-center gap-8 lg:gap-16">
-              <section className="menu-in w-[270px] shrink-0 lg:w-[340px]">
+            <div className="flex min-h-0 flex-1 items-stretch gap-8 lg:gap-16">
+              <section className="menu-in w-[270px] shrink-0 self-center lg:w-[340px]">
                 <h1 className="text-[54px] font-black italic leading-none tracking-[-0.055em] lg:text-[76px]">SKY<span className="font-light not-italic text-white/75">STRIKE</span></h1>
                 <div className="mt-3 h-px w-12 bg-white/70" />
                 <p className="mt-4 max-w-[290px] text-[13px] leading-relaxed text-white/60">Twenty operations. One pilot. No safe altitude.</p>
@@ -159,19 +166,19 @@ export default function App() {
                 <button onClick={() => start()} className="mt-2 w-full border border-white/20 bg-black/20 px-5 py-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.16em] text-white/80 transition-colors hover:border-white/50 hover:text-white">Free dogfight · 10 v 10</button>
                 <button onClick={() => start(undefined, true)} className="mt-3 text-[10px] uppercase tracking-[0.16em] text-white/45 underline decoration-white/20 underline-offset-4 hover:text-white">New pilot? Flight school</button>
               </section>
-              <section className="menu-in2 flex h-full min-w-0 max-w-[620px] flex-1 flex-col justify-center py-4">
+              <section className="menu-in2 mission-scroll scroll-pane flex min-h-0 min-w-0 max-w-[620px] flex-1 flex-col justify-start overflow-y-auto py-4">
                 <nav className="mb-4 flex gap-6 border-b border-white/10">{nav('campaign', 'Campaign')}{nav('controls', 'Controls')}{nav('graphics', 'Graphics')}</nav>
                 {panel === 'campaign' && <>
                   <div className="mb-2 flex items-end justify-between"><div><div className="text-[10px] uppercase tracking-[0.2em] text-white/45">Selected operation</div><div className="mt-1 text-xl font-semibold tracking-tight">{String(selected.id).padStart(2, '0')} / {selected.name}</div></div><div className="text-right text-[10px] leading-relaxed text-white/45">{OPS.length} missions<br />≈ {Math.round(CAMPAIGN_MINUTES / 60)} hours</div></div>
                   <p className="mb-3 hidden text-[12px] leading-snug text-white/55 lg:block">{selected.brief}</p>
-                  <div className="mission-scroll min-h-0 flex-1 overflow-y-auto border-y border-white/10 pr-1" style={{ touchAction: 'pan-y' }}>
-                    {OPS.map(o => <button key={o.id} onClick={() => setSelected(o)} onDoubleClick={() => start(o)} className={`flex w-full items-center gap-3 border-b border-white/[0.07] px-2 py-2 text-left transition-colors ${selected.id === o.id ? 'bg-white/[0.13] text-white' : 'text-white/60 hover:bg-white/[0.06] hover:text-white'}`}>
+                  <div className="mission-scroll scroll-pane min-h-0 flex-1 overflow-y-auto border-y border-white/10 pr-1">
+                    {OPS.map(o => <button key={o.id} data-mission={o.id} onClick={() => setSelected(o)} onDoubleClick={() => start(o)} className={`flex w-full items-center gap-3 border-b border-white/[0.07] px-2 py-2 text-left transition-colors ${selected.id === o.id ? 'bg-white/[0.13] text-white' : 'text-white/60 hover:bg-white/[0.06] hover:text-white'}`}>
                       <span className="w-6 text-[10px] tabular-nums text-white/35">{String(o.id).padStart(2, '0')}</span><span className="min-w-0 flex-1"><span className="block truncate text-[12px] font-semibold">{o.name}</span><span className="block text-[8.5px] uppercase tracking-[0.12em] text-white/35">{kindName[o.kind]}{o.takeoff ? ' · CATAPULT' : ''}</span></span><span className="text-[9px] tabular-nums text-white/35">{best[o.id] ? `BEST ${clock(best[o.id])}` : `${o.minutes} MIN`}</span><span className={`w-1.5 h-1.5 rounded-full ${best[o.id] ? 'bg-emerald-300' : o.difficulty > 0.9 ? 'bg-red-400/70' : 'bg-white/20'}`} />
                     </button>)}
                   </div>
                 </>}
-                {panel === 'controls' && <div className="mission-scroll min-h-0 overflow-y-auto rounded-sm bg-black/35 p-4" style={{ touchAction: 'pan-y' }}><CtlPanel c={ctl} set={setCtl} touch={touchDev} /></div>}
-                {panel === 'graphics' && <div className="mission-scroll min-h-0 overflow-y-auto rounded-sm bg-black/35 p-4" style={{ touchAction: 'pan-y' }}><GfxPanel gfx={gfx} setGfx={setGfx} startOpen /></div>}
+                {panel === 'controls' && <div className="mission-scroll scroll-pane min-h-0 flex-1 overflow-y-auto rounded-sm bg-black/35 p-4"><CtlPanel c={ctl} set={setCtl} touch={touchDev} /></div>}
+                {panel === 'graphics' && <div className="mission-scroll scroll-pane min-h-0 flex-1 overflow-y-auto rounded-sm bg-black/35 p-4"><GfxPanel gfx={gfx} setGfx={setGfx} startOpen /></div>}
               </section>
             </div>
             <footer className="flex justify-between text-[9px] uppercase tracking-[0.16em] text-white/30"><span>Procedural endless theatre</span><span>{touchDev ? 'Touch · fullscreen landscape' : 'Mouse · keyboard · gamepad'}</span></footer>
@@ -209,7 +216,7 @@ export default function App() {
       {!menu && ui.phase === 'dead' && !paused && <div className="absolute inset-0 z-40 flex cursor-default items-center justify-center bg-black/20" onPointerDown={e => e.stopPropagation()}><div className="pointer-events-auto flex flex-col items-center gap-3"><div className="text-3xl font-black tracking-[0.2em] text-red-400">SHOT DOWN</div>{ui.canTakeover && <button className="cursor-pointer rounded bg-white px-6 py-2.5 text-sm font-black text-slate-950" onClick={() => gameRef.current?.takeover()}>TAKE OVER WINGMAN ({ui.allies})</button>}<button className="cursor-pointer border border-white/30 bg-black/50 px-5 py-2 text-xs font-bold" onClick={quit}>ABORT TO MENU</button></div></div>}
       {!menu && ended && <div className="absolute inset-0 z-40 flex cursor-default items-center justify-center bg-slate-950/55" onPointerDown={e => e.stopPropagation()}><div className="pointer-events-auto w-[380px] max-w-[90%] border border-white/15 bg-slate-950/90 p-7 text-center"><div className="text-[10px] uppercase tracking-[0.3em] text-white/45">{currentOp ? `Operation ${String(currentOp.id).padStart(2, '0')}` : 'Free dogfight'}</div><div className={`mt-2 text-4xl font-black italic ${ui.phase === 'won' ? 'text-emerald-300' : 'text-red-400'}`}>{ui.phase === 'won' ? 'COMPLETE' : 'FAILED'}</div><div className="mt-2 text-xs text-white/55">{ui.result?.reason}</div><div className="mx-auto mt-5 grid max-w-[260px] grid-cols-3 gap-2 border-y border-white/10 py-3 text-[11px]"><span className="text-white/40">TIME<br /><b className="text-white">{clock(ui.result?.time || 0)}</b></span><span className="text-white/40">KILLS<br /><b className="text-white">{ui.kills}</b></span><span className="text-white/40">ALLIES<br /><b className="text-white">{ui.allies}</b></span></div><div className="mt-5 flex justify-center gap-2"><button className="cursor-pointer bg-white px-5 py-2 text-xs font-black text-slate-950" onClick={() => start(currentOp)}>RETRY</button>{ui.phase === 'won' && nextOp && <button className="cursor-pointer bg-amber-400 px-5 py-2 text-xs font-black text-slate-950" onClick={() => start(nextOp)}>NEXT OP</button>}<button className="cursor-pointer border border-white/30 px-5 py-2 text-xs font-bold" onClick={quit}>MENU</button></div></div></div>}
 
-      {!menu && paused && <div className="absolute inset-0 z-50 flex cursor-default items-center justify-center bg-slate-950/70 p-3" onPointerDown={e => e.stopPropagation()}><div className="max-h-full w-full max-w-4xl overflow-y-auto rounded-lg border border-white/15 bg-slate-950/95 p-4" style={{ touchAction: 'pan-y' }}><div className="mb-3 flex items-center gap-2"><div className="mr-auto text-xl font-black italic">PAUSED</div>{(['controls', 'graphics'] as const).map(t => <button key={t} className={`cursor-pointer rounded px-3 py-1.5 text-[11px] font-bold ${ptab === t ? 'bg-white/20' : 'text-white/60'}`} onClick={() => setPtab(t)}>{t}</button>)}<button className="cursor-pointer border border-white/25 px-3 py-1.5 text-[11px]" onClick={quit}>Quit</button><button className="cursor-pointer bg-white px-4 py-1.5 text-[11px] font-black text-slate-950" onClick={() => { togglePause(false); lockMouse(); }}>RESUME</button></div>{ptab === 'graphics' ? <GfxPanel gfx={gfx} setGfx={setGfx} startOpen /> : <CtlPanel c={ctl} set={setCtl} touch={touchDev} />}</div></div>}
+      {!menu && paused && <div className="absolute inset-0 z-50 flex cursor-default items-center justify-center bg-slate-950/70 p-3" onPointerDown={e => e.stopPropagation()}><div className="mission-scroll scroll-pane max-h-full w-full max-w-4xl overflow-y-auto rounded-lg border border-white/15 bg-slate-950/95 p-4"><div className="mb-3 flex items-center gap-2"><div className="mr-auto text-xl font-black italic">PAUSED</div>{(['controls', 'graphics'] as const).map(t => <button key={t} className={`cursor-pointer rounded px-3 py-1.5 text-[11px] font-bold ${ptab === t ? 'bg-white/20' : 'text-white/60'}`} onClick={() => setPtab(t)}>{t}</button>)}<button className="cursor-pointer border border-white/25 px-3 py-1.5 text-[11px]" onClick={quit}>Quit</button><button className="cursor-pointer bg-white px-4 py-1.5 text-[11px] font-black text-slate-950" onClick={() => { togglePause(false); lockMouse(); }}>RESUME</button></div>{ptab === 'graphics' ? <GfxPanel gfx={gfx} setGfx={setGfx} startOpen /> : <CtlPanel c={ctl} set={setCtl} touch={touchDev} />}</div></div>}
     </div>
   );
 }
