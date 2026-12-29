@@ -6,8 +6,11 @@ const _F = new THREE.Vector3(), _qi = new THREE.Quaternion(), _dq = new THREE.Qu
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _gun = new THREE.Vector3();
 export const MASS = 19000, WING = 56, G0 = 9.81;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
-/** Weapons doctrine: the cannon owns everything inside GUN_RANGE, missiles are a long-range answer only. */
-const GUN_RANGE = 1450, MSL_MIN = 1600, MSL_MAX = 5200;
+/** Weapons doctrine: the cannon is the primary weapon out to SPRAY_RANGE, missiles are a long-range answer only. */
+const SPRAY_RANGE = 4200, MSL_MIN = 1600, MSL_MAX = 5200;
+/** Assisted-flight limits: how far the controls may ask the nose to move, and how far the jet may bank.
+ *  Everything the instructor does is bounded by these, so the aircraft can never roll like a wheel. */
+export const TURN_YAW = 0.55, TURN_PITCH = 0.45, MAX_BANK = 1.25, CURVE = 0.7;
 
 export class Jet {
   pos = new THREE.Vector3(); vel = new THREE.Vector3(); quat = new THREE.Quaternion(); omega = new THREE.Vector3();
@@ -90,6 +93,7 @@ export class Jet {
 }
 
 const _pp = new THREE.Vector3(), _ds = new THREE.Vector3(), _lo = new THREE.Vector3(), _dl = new THREE.Vector3();
+const _up = new THREE.Vector3(), _rt = new THREE.Vector3(), _fw = new THREE.Vector3();
 /** Fly-to-direction instructor: banks, pulls and levels so the nose converges on `aim` (unit, world space). */
 export function steerTo(j: Jet, aim: THREE.Vector3, gain = 1) {
   const c = j.ctrl, f = _a.set(0, 0, -1).applyQuaternion(j.quat), V = Math.max(j.speed, 90);
@@ -104,6 +108,38 @@ export function steerTo(j: Jet, aim: THREE.Vector3, gain = 1) {
   const pe = Math.atan2(_lo.y, Math.max(-_lo.z, 0.12)), al = clamp(Math.cos(re) * 1.2, 0, 1);
   c.pitch = clamp(pe * 4.6 * gain * (off < 0.12 ? 1 : 0.2 + 0.8 * al), -0.7, 1);
   c.yaw = clamp(_lo.x * 3.2 * gain, -1, 1) * (off < 0.3 ? 1 : 0.35);
+}
+
+/** Current bank angle in radians: 0 = wings level, + = right wing down, beyond +-pi/2 = inverted. */
+export function bankOf(j: Jet) {
+  return Math.atan2(-_rt.set(1, 0, 0).applyQuaternion(j.quat).y, _up.set(0, 1, 0).applyQuaternion(j.quat).y);
+}
+/** The aim point the assisted instructor is flying toward: this is what the camera and the gun pipper use.
+ *  Heading is measured from the nose (so a request can never point behind the jet) and the vertical from
+ *  level flight (so banking alone can never turn a turn into a climbing spiral). */
+export function aimFromRequest(j: Jet, turnX: number, turnY: number, out: THREE.Vector3) {
+  j.forward(_fw);
+  // vertical follows the flight path (so the chase camera rides the climb) but is level-referenced, so a
+  // banked turn is a *turn* and not a corkscrew
+  const vh = Math.hypot(j.vel.x, j.vel.z), fp = Math.atan2(j.vel.y, Math.max(vh, 1));
+  const yaw = Math.atan2(_fw.x, -_fw.z) + turnX, pit = clamp(fp * 0.8 + turnY, -0.95, 1.0);
+  return out.set(Math.sin(yaw) * Math.cos(pit), Math.sin(pit), -Math.cos(yaw) * Math.cos(pit));
+}
+/** Assisted flight law. The control input asks for a *bank angle* (lateral) and a *climb rate* (vertical);
+ *  the roll channel holds the bank, the pitch channel carries the bank so a turn stays level, and both are
+ *  rate-damped. It cannot wind up, it cannot roll past the bank limit, and hands-off it flies straight and level.
+ *  `out` receives the aim point for the camera / pipper / aim assist. */
+export function flyAssisted(j: Jet, turnX: number, turnY: number, out: THREE.Vector3) {
+  const c = j.ctrl;
+  const bank = bankOf(j);
+  const t = clamp(turnX / TURN_YAW, -1, 1), want = Math.sign(t) * Math.pow(Math.abs(t), CURVE) * MAX_BANK; // soft-centre response
+  const wWant = clamp((want - bank) * 3.6, -1.8, 1.8), wNow = -j.omega.z; // rad/s of bank, current and wanted
+  c.roll = clamp((wWant + (wWant - wNow) * 2.2) / 4.3, -1, 1);
+  // pitch: hold the bank (vertical-speed hold), follow the player's climb request, and pull/push against drift
+  const bankHold = 0.62 * (1 - Math.cos(bank)), climbErr = clamp(j.vel.y / 260, -1, 1);
+  c.pitch = clamp(bankHold * 1.7 + clamp(turnY, -1, 1) * 2.4 - climbErr * 1.6, -0.85, 1);
+  c.yaw = 0;
+  aimFromRequest(j, turnX, turnY, out);
 }
 
 /** AI pilot: target selection, pursuit geometry, defensive breaks, terrain avoidance. */
@@ -159,13 +195,13 @@ export function aiThink(j: Jet, dt: number, jets: Jet[], heightAt: (x: number, z
     if (ai.jink > 0.6) { ai.jink = 0; ai.noise.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar((1.25 - ai.skill) * (0.085 - difficulty * 0.035)); }
     // wander is damped once the solution is tight — otherwise every burst flies wide by half the noise angle
     aim.copy(sol).addScaledVector(ai.noise, solOff < 0.14 ? 0.3 : 1).normalize();
-    // ---- cannon first: the gun is the primary weapon, fired in readable bursts ----
-    const cone = 0.055 + (1 - ai.skill) * 0.05 + Math.min(0.03, dist * 0.000025);
-    const sighted = dist < GUN_RANGE && solOff < cone && j.ammo > 0;
-    ai.gunT = sighted ? Math.min(2, ai.gunT + dt) : Math.max(0, ai.gunT - dt * 2.5);
-    if (sighted && ai.gunT > 0.07) { // settle on the solution for a moment so the opening burst is not wasted
-      if (ai.burst > 0) { ai.burst -= dt; fire = true; if (ai.burst <= 0) ai.cool = 0.28 + Math.random() * 0.45; }
-      else if ((ai.cool -= dt) <= 0) ai.burst = 0.5 + Math.random() * 0.75;
+    // ---- cannon first, and constantly: pilots hose the gun at anything roughly ahead, lined up or not ----
+    const cone = clamp(0.17 + dist * 0.00026, 0.17, 0.95); // ~10 deg up close, ~55 deg at 3 km: suppressive fire
+    const spraying = dist < SPRAY_RANGE && solOff < cone && j.ammo > 0;
+    ai.gunT = spraying ? Math.min(2, ai.gunT + dt) : Math.max(0, ai.gunT - dt * 2.5);
+    if (spraying && ai.gunT > 0.02) { // near-continuous bursts: the sky is full of tracer, hits are a bonus
+      if (ai.burst > 0) { ai.burst -= dt; fire = true; if (ai.burst <= 0) ai.cool = 0.05 + Math.random() * 0.16; }
+      else if ((ai.cool -= dt) <= 0) ai.burst = 1.2 + Math.random() * 1.4;
     } else { ai.burst = 0; ai.cool = Math.max(0, ai.cool - dt); }
     if (fire) ai.mode = 'guns';
     // ---- missiles: patient, long range only, never while the cannon is doing the work ----
@@ -174,7 +210,7 @@ export function aiThink(j: Jet, dt: number, jets: Jet[], heightAt: (x: number, z
     if (j.lock > lockNeed && dist > MSL_MIN && dist < MSL_MAX && solOff < 0.16 && j.mslCd <= 0 && j.missiles > 0 && ai.gunT < 0.25) shoot = true;
     const closure = -(_c.normalize().dot(_vl.copy(t.vel).sub(j.vel)));
     wantSpeed = dist < 600 ? clamp(t.speed + 15, 190, 400) : dist < 2600 ? 265 : 390;
-    if (sighted) wantSpeed = clamp(t.speed + 20 + Math.max(0, dist - 320) * 0.07, 200, 420); // hold the saddle instead of blowing through
+    if (spraying) wantSpeed = clamp(t.speed + 20 + Math.max(0, dist - 320) * 0.07, 200, 420); // hold the saddle instead of blowing through
     c.brake = dist < 500 && closure > 60 ? 1 : 0;
     // merge avoidance
     if (dist < 160) { aim.add(_c.set(0, 1, 0).applyQuaternion(j.quat).multiplyScalar(1.2)).normalize(); }

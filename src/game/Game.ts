@@ -9,7 +9,7 @@ import { buildJetAssets, JetVisual, GUN } from './jetModel';
 import type { JetAssets } from './jetModel';
 import { EYE } from './jetTextures';
 import { Cockpit } from './cockpit';
-import { Jet, aiThink, steerTo } from './sim';
+import { Jet, aiThink, flyAssisted, TURN_YAW, TURN_PITCH } from './sim';
 import { Particles, Tracers, Missiles, Trails, Debris, Sparks } from './fx';
 import { Tutorial } from './tutorial';
 import type { TutState } from './tutorial';
@@ -24,7 +24,7 @@ import { Radio } from './radio';
 import type { Gfx, Mission } from './settings';
 
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _e = new THREE.Euler();
-const _d = new THREE.Vector3(), _m = new THREE.Matrix4();
+const _m = new THREE.Matrix4(), _qi = new THREE.Quaternion(), _lo = new THREE.Vector3();
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 export interface UIState { phase: string; progress: number; allies: number; enemies: number; kills: number; canTakeover: boolean; fps: number; scale: number; tut?: TutState; hp: number; op?: OpUI; cine?: { title: string; sub: string; speaker: string; line: string; t: number }; result?: { won: boolean; reason: string; time: number; kills: number }; }
 
@@ -121,7 +121,7 @@ export class Game {
       j.vel.set(0, 0, t === 0 ? -310 : 310); j.speed = 310;
       j.ai.skill = Math.min(1, (t === 1 ? 0.38 + diff * 0.5 : 0.43) + Math.random() * 0.16);
       j.mslCd = t === 0 && i === 0 ? 0 : 8 + Math.random() * 14;
-      if (t === 1 || i > 0) j.ammo = 2200; // AI pilots fight with the cannon first; they need the rounds to do it
+      if (t === 1 || i > 0) j.ammo = 12000; // AI pilots fight with the cannon first; they need the rounds to do it
       j.ai.evadeDir = Math.random() < 0.5 ? -1 : 1;
       j.visual = new JetVisual(this.assets[t]); sc.add(j.visual.group);
       this.jets.push(j);
@@ -314,33 +314,46 @@ export class Game {
     if (j.isPlayer) { this.audio.clunk(); this.lcT = 0; this.lcSide = Math.sign(loc.x); this.msg(target ? 'FOX 2' : 'FOX 2 — NO LOCK', '#ffe27a'); }
     else if (target && target.isPlayer) this.msg('MISSILE LAUNCH DETECTED', '#ff6a5a');
   }
-  /** Assisted flight: stick / mouse choose a direction, the instructor flies it. */
+  /** Assisted flight: the controls ask for a *bounded* turn ahead of the nose and the instructor flies it as a
+   *  coordinated, bank-limited turn. Nothing here can spin the aircraft: the request is measured from the nose
+   *  (so it can never sit behind the jet), it is clamped (so it can never ask for a rolling reversal), the roll
+   *  channel holds a bank angle instead of a roll rate, and the request self-centres when the player lets go. */
   assist(p: Jet, dt: number) {
     const inp = this.input, c = p.ctrl, A = this.aimDir, o = inp.opts, f = p.forward(_a), sm = Math.hypot(inp.roll, inp.pitch);
-    const yawOf = (v: THREE.Vector3) => Math.atan2(v.x, -v.z), pitOf = (v: THREE.Vector3) => Math.asin(Math.max(-1, Math.min(1, v.y)));
-    const set = (y: number, e: number) => { e = Math.max(-1.35, Math.min(1.35, e)); A.set(Math.sin(y) * Math.cos(e), Math.sin(e), -Math.cos(y) * Math.cos(e)); };
-    if (sm > 0.02) { set(yawOf(f) + inp.roll * 1.25, Math.max(-1.2, Math.min(1.25, pitOf(f) + inp.pitch * 0.95))); this.stickHeld = true; }
-    else if (inp.mx || inp.my || Math.abs(this.mSX) + Math.abs(this.mSY) > 0.0001) { this.mSX += (THREE.MathUtils.clamp(inp.mx, -0.075, 0.075) - this.mSX) * Math.min(1, dt * 20); this.mSY += (THREE.MathUtils.clamp(inp.my, -0.075, 0.075) - this.mSY) * Math.min(1, dt * 20); set(yawOf(A) + this.mSX, pitOf(A) + this.mSY); this.stickHeld = false; }
-    else if (this.stickHeld) { this.stickHeld = false; const e = pitOf(f); set(yawOf(f), Math.abs(e) < 0.14 ? 0 : e); }
+    // ---- turn request: stick / keys hold it, the mouse nudges it, everything recentres on release ----
+    if (sm > 0.02) { this.mSX = inp.roll * TURN_YAW; this.mSY = inp.pitch * TURN_PITCH; this.stickHeld = true; }
+    else if (inp.mx || inp.my) {
+      this.mSX = THREE.MathUtils.clamp(this.mSX + inp.mx * 1.6 * o.sens, -TURN_YAW, TURN_YAW);
+      this.mSY = THREE.MathUtils.clamp(this.mSY + inp.my * 1.6 * o.sens, -TURN_PITCH, TURN_PITCH);
+      this.stickHeld = false;
+    } else { // hands off: the jet flies itself straight and level again instead of circling for ever
+      const k = Math.max(0, 1 - dt * (this.stickHeld ? 7 : 3.5)); this.mSX *= k; this.mSY *= k; this.stickHeld = false;
+      if (Math.abs(this.mSX) < 1e-3) this.mSX = 0; if (Math.abs(this.mSY) < 1e-3) this.mSY = 0;
+    }
     inp.mx = inp.my = 0;
-    const an = A.angleTo(f); if (an > 1.3) { _b.crossVectors(f, A).normalize(); A.copy(f).applyAxisAngle(_b, 1.3); }
-    const aim = _d.copy(A), t = p.target; let onT = false;
-    if (t && t.alive && o.aimAssist > 0) { // magnetism toward the gun solution
+    const t = p.target; let onT = false;
+    if (t && t.alive && o.aimAssist > 0) { // aim assist: nudge the turn request toward the gun solution
       const d = t.pos.distanceTo(p.pos); if (d < 2300) {
         const tof = d / 1050; _b.copy(t.pos).addScaledVector(t.vel, tof).addScaledVector(p.vel, -tof).sub(p.pos); _b.y += 4.9 * tof * tof - 0.012 * d + (t.isUnit ? t.aimY || 0 : 0); _b.normalize();
-        const a = Math.min(_b.angleTo(A), _b.angleTo(f)), R = 0.11 + o.aimAssist * 0.055;
+        const a = _b.angleTo(f), R = 0.11 + o.aimAssist * 0.055;
         const eligible = a < R && d < 1900; this.track = THREE.MathUtils.clamp(this.track + dt * (eligible ? 0.85 + o.aimAssist * 0.35 : -1.8), 0, 1);
-        if (this.track > 0) { const authority = this.track * (o.aimAssist > 1 ? 0.72 : 0.48) * Math.max(0.12, 1 - Math.max(sm, inp.mouseUsed > 0 ? 0.7 : 0) * 0.8);
-          aim.lerp(_b, Math.min(0.8, authority * (1 - a / R * 0.45))).normalize();
-          if (!sm && inp.mouseUsed <= 0) A.lerp(_b, Math.min(0.045, dt * authority * 1.25)).normalize(); // slow, breakable soft lock — never a snap
+        if (this.track > 0) { // a small, breakable pull — never a snap, and never enough to spin the jet
+          const authority = this.track * (o.aimAssist > 1 ? 0.72 : 0.48) * Math.max(0.12, 1 - Math.max(sm, inp.mouseUsed > 0 ? 0.7 : 0) * 0.8);
+          const pull = Math.min(0.055, authority * (1 - a / R * 0.45) * 0.12);
+          _qi.copy(p.quat).invert(); _lo.copy(_b).applyQuaternion(_qi);
+          const k = pull * dt * 8; // per second, so the pull is a gentle lean and not a snap
+          this.mSX = THREE.MathUtils.clamp(this.mSX + Math.atan2(_lo.x, Math.max(-_lo.z, 0.05)) * k, -TURN_YAW, TURN_YAW);
+          this.mSY = THREE.MathUtils.clamp(this.mSY + Math.asin(THREE.MathUtils.clamp(_lo.y, -1, 1)) * k, -TURN_PITCH, TURN_PITCH);
         }
         onT = _b.angleTo(f) < 0.013 + 3.5 / d && d < 1350 && this.track > 0.3;
       }
     }
+    flyAssisted(p, this.mSX, this.mSY, A);
     // terrain guard: never let a relaxed stick fly into the ground
     let need = -9; for (const s of [0.8, 1.7, 2.8, 4.2]) { const h = Math.max(0, this.hAt(p.pos.x + p.vel.x * s, p.pos.z + p.vel.z * s)); need = Math.max(need, Math.atan2(h + 38 - p.pos.y, p.speed * s) + (s < 2 ? 0.1 : 0.02)); }
-    const e = pitOf(aim); if (e < need) { const k = Math.min(1.2, need), y = yawOf(aim); aim.set(Math.sin(y) * Math.cos(k), Math.sin(k), -Math.cos(y) * Math.cos(k)); }
-    steerTo(p, aim, 1); if (inp.yaw) c.roll = Math.max(-1, Math.min(1, c.roll + inp.yaw));
+    const fp = Math.asin(THREE.MathUtils.clamp(p.vel.y / Math.max(p.speed, 1), -1, 1));
+    if (fp < need) c.pitch = Math.max(c.pitch, THREE.MathUtils.clamp((need - fp) * 3.2, 0, 1)); // pull out of the dirt
+    if (inp.yaw) c.yaw = Math.max(-1, Math.min(1, c.yaw + inp.yaw)); // Q/E is rudder now, never a continuous roll
     if (t && t.alive && !c.boost && !inp.brake) { // hold a firing position instead of overshooting
       const d = t.pos.distanceTo(p.pos), be = _b.copy(t.pos).sub(p.pos).multiplyScalar(1 / Math.max(d, 1)).dot(f);
       if (d < 1500 && be > 0.6) { const w = t.speed + 20 + Math.max(0, d - 350) * 0.09; c.thr = p.speed > w ? 0.25 : 0.9; if (p.speed > w + 45) c.brake = 1; } else if (be < 0 && d < 3000) c.thr = p.speed > 260 ? 0.4 : 0.9;

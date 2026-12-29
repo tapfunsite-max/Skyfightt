@@ -81,7 +81,7 @@ export function GfxPanel({ gfx, setGfx, startOpen }: { gfx: Gfx; setGfx: (g: Gfx
   );
 }
 
-const KEYS_A = [['Mouse / WASD', 'Point where to fly'], ['Shift', 'Afterburner'], ['Ctrl', 'Air brake'], ['L-click / Space', 'Cannons'], ['R-click / F', 'Missile'], ['X', 'Flares'], ['T / R', 'Next / nearest target'], ['C', 'Cockpit view'], ['Q / E', 'Extra roll'], ['Esc', 'Pause']];
+const KEYS_A = [['Mouse / WASD', 'Point where to fly'], ['Shift', 'Afterburner'], ['Ctrl', 'Air brake'], ['L-click / Space', 'Cannons'], ['R-click / F', 'Missile'], ['X', 'Flares'], ['T / R', 'Next / nearest target'], ['C', 'Cockpit view'], ['Q / E', 'Rudder'], ['Esc', 'Pause']];
 const KEYS_P = [['W / S', 'Pitch'], ['A / D', 'Roll'], ['Q / E', 'Rudder'], ['Shift / Ctrl', 'Throttle'], ['G', 'Afterburner'], ['B', 'Air brake'], ['Space', 'Cannons'], ['F', 'Missile'], ['X', 'Flares'], ['T / R', 'Target'], ['C', 'Cockpit view'], ['Esc', 'Pause']];
 const KEYS_T = [['Left thumb', 'Steer'], ['GUN', 'Cannons (drag to fine-aim)'], ['MSL', 'Missile when SHOOT shows'], ['BOOST', 'Afterburner'], ['FLARE', 'Decoy missiles'], ['Drag screen', 'Look around']];
 
