@@ -66,7 +66,7 @@ export class MissionDirector {
       const i = this.reinforce--, ace = this.aceWave; let j = g.jets.find(x => x.team === 1 && !x.alive && x.dying <= 0);
       if (!j && g.jets.length < 34) { j = new Jet(this.jid++, 1, 'BANDIT ' + this.jid); j.visual = new JetVisual(g.assets[1]); g.scene.add(j.visual.group); g.jets.push(j); }
       if (!j) { this.reinforce++; break; }
-      j.alive = true; j.hp = 100; j.dying = 0; j.torn = 0; j.engFire = 0; j.omega.set(0, 0, 0); j.name = ace ? 'ACE ' + i : 'BANDIT ' + this.jid++; j.visual.repair(); j.visual.setDamage(100); j.visual.group.visible = true; j.missiles = 6; j.ammo = 2200; j.flares = 24; j.kills = 0; j.ai.gunT = 0; j.ai.burst = 0; j.ai.cool = 0;
+      j.alive = true; j.hp = 100; j.dying = 0; j.torn = 0; j.engFire = 0; j.omega.set(0, 0, 0); j.name = ace ? 'ACE ' + i : 'BANDIT ' + this.jid++; j.visual.repair(); j.visual.setDamage(100); j.visual.group.visible = true; j.missiles = 6; j.ammo = 12000; j.flares = 24; j.kills = 0; j.ai.gunT = 0; j.ai.burst = 0; j.ai.cool = 0;
       j.ai.skill = Math.min(1, 0.4 + this.def.difficulty * 0.48 + Math.random() * 0.16 + (ace ? 0.1 : 0));
       const side = (i % 2 ? 1 : -1) * (1 + Math.floor(i / 2) * 0.25); j.pos.copy(p.pos).addScaledVector(f, 8500 + i * 550); j.pos.x += _b.set(-f.z, 0, f.x).x * side * 1800; j.pos.z += _b.z * side * 1800; j.pos.y = Math.max(g.hAt(j.pos.x, j.pos.z) + 700, p.pos.y + (i % 3 - 1) * 400);
       j.quat.setFromUnitVectors(new THREE.Vector3(0, 0, -1), _c.copy(p.pos).sub(j.pos).normalize()); j.vel.copy(p.pos).sub(j.pos).normalize().multiplyScalar(340); j.speed = 340; j.mslCd = 12 + Math.random() * 12; // new arrivals fight with the cannon first, missiles stay in reserve

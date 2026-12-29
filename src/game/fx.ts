@@ -215,7 +215,7 @@ export class Debris {
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3();
 
 export class Tracers {
-  mesh: THREE.Mesh; max = 420; n = 0;
+  mesh: THREE.Mesh; max = 800; n = 0;
   p = new Float32Array(this.max * 3); v = new Float32Array(this.max * 3); life = new Float32Array(this.max); owner: (Jet | null)[] = new Array(this.max).fill(null);
   pos: Float32Array; attr: THREE.BufferAttribute;
   constructor() {
