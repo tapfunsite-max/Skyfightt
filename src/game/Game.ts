@@ -120,7 +120,8 @@ export class Game {
       if (t === 1) j.quat.setFromAxisAngle(WORLD_UP, Math.PI);
       j.vel.set(0, 0, t === 0 ? -310 : 310); j.speed = 310;
       j.ai.skill = Math.min(1, (t === 1 ? 0.38 + diff * 0.5 : 0.43) + Math.random() * 0.16);
-      j.mslCd = t === 0 && i === 0 ? 0 : 5 + Math.random() * 12;
+      j.mslCd = t === 0 && i === 0 ? 0 : 8 + Math.random() * 14;
+      if (t === 1 || i > 0) j.ammo = 2200; // AI pilots fight with the cannon first; they need the rounds to do it
       j.ai.evadeDir = Math.random() < 0.5 ? -1 : 1;
       j.visual = new JetVisual(this.assets[t]); sc.add(j.visual.group);
       this.jets.push(j);
@@ -293,7 +294,7 @@ export class Game {
   fireGun(j: Jet) {
     if (j.gunCd > 0 || j.ammo <= 0) return;
     if (j.visual.gunSpin < 0.55 && j.isPlayer) return; // barrels must spin up first
-    j.gunCd = j.isPlayer ? 0.034 : 0.06; j.ammo--; j.gunSide = -j.gunSide;
+    j.gunCd = j.isPlayer ? 0.034 : 0.052; j.ammo--; j.gunSide = -j.gunSide;
     const sx = j.gunSide * GUN.x, sp = j.isPlayer ? 0.0035 : 0.009 - j.ai.skill * 0.0045;
     _a.set(sx, GUN.y, GUN.muzzle).applyQuaternion(j.quat).add(j.pos);
     _b.set(-sx / 750 + (Math.random() - 0.5) * sp, 0.012 - GUN.y / 750 + (Math.random() - 0.5) * sp, -1).normalize().applyQuaternion(j.quat).multiplyScalar(1050).add(j.vel);
@@ -309,7 +310,7 @@ export class Game {
     if (j.mslCd > 0 || j.missiles <= 0) return;
     const m = j.visual.missiles.find(x => x.visible) || j.visual.missiles[0], loc = _a.copy(m.position); m.visible = false;
     if (!this.missiles.launch(j, loc, target)) return;
-    j.missiles--; j.mslCd = j.isPlayer ? 0.7 : 10 - this.mission.difficulty * 3 + Math.random() * 9;
+    j.missiles--; j.mslCd = j.isPlayer ? 0.7 : 15 - this.mission.difficulty * 4 + Math.random() * 10; // AI keeps its missiles in reserve
     if (j.isPlayer) { this.audio.clunk(); this.lcT = 0; this.lcSide = Math.sign(loc.x); this.msg(target ? 'FOX 2' : 'FOX 2 — NO LOCK', '#ffe27a'); }
     else if (target && target.isPlayer) this.msg('MISSILE LAUNCH DETECTED', '#ff6a5a');
   }

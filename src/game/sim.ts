@@ -3,9 +3,11 @@ import type { JetVisual } from './jetModel';
 
 const _f = new THREE.Vector3(), _u = new THREE.Vector3(), _r = new THREE.Vector3(), _vl = new THREE.Vector3(), _vd = new THREE.Vector3(), _ld = new THREE.Vector3();
 const _F = new THREE.Vector3(), _qi = new THREE.Quaternion(), _dq = new THREE.Quaternion(), _ax = new THREE.Vector3();
-const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _gun = new THREE.Vector3();
 export const MASS = 19000, WING = 56, G0 = 9.81;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+/** Weapons doctrine: the cannon owns everything inside GUN_RANGE, missiles are a long-range answer only. */
+const GUN_RANGE = 1450, MSL_MIN = 1600, MSL_MAX = 5200;
 
 export class Jet {
   pos = new THREE.Vector3(); vel = new THREE.Vector3(); quat = new THREE.Quaternion(); omega = new THREE.Vector3();
@@ -15,7 +17,7 @@ export class Jet {
   g = 1; alpha = 0; beta = 0; speed = 250; mach = 0.7; qd = 0; stall = 0;
   gunCd = 0; ammo = 900; missiles = 6; mslCd = 0; flares = 24; flareCd = 0;
   target: any = null; lock = 0; lockedBy = 0; mslWarn = 0;
-  kills = 0; visual!: JetVisual; ai = { t: 0, retarget: 0, evade: 0, evadeDir: 1, jink: 0, noise: new THREE.Vector3(), skill: 0.7, mode: '' };
+  kills = 0; visual!: JetVisual; ai = { t: 0, retarget: 0, evade: 0, evadeDir: 1, jink: 0, noise: new THREE.Vector3(), skill: 0.7, mode: '', gunT: 0, burst: 0, cool: 0 };
   smokeAcc = 0; lastHitBy: any = null;
   constructor(public id: number, public team: number, public name: string) {}
 
@@ -147,22 +149,36 @@ export function aiThink(j: Jet, dt: number, jets: Jet[], heightAt: (x: number, z
   if (t) {
     _c.copy(t.pos).sub(j.pos);
     const dist = _c.length();
-    const tof = Math.min(dist / 1000, 1.5);
-    aim.copy(t.pos).addScaledVector(t.vel, dist < 1400 ? tof : 0).addScaledVector(j.vel, dist < 1400 ? -tof : 0).sub(j.pos);
-    if (dist < 1400) aim.y += 4.9 * tof * tof;
+    const tof = Math.min(dist / 1050, 2); // real shell flight time, so the lead is a firing solution and not an approximation
+    // the intercept point the nose must point at: lead the target, cancel own motion, add shell drop
+    const sol = _gun.copy(t.pos).addScaledVector(t.vel, tof).addScaledVector(j.vel, -tof).sub(j.pos);
+    sol.y += 4.9 * tof * tof;
+    if (sol.lengthSq() < 1e-6) sol.copy(fwd); else sol.normalize();
+    const solOff = Math.acos(clamp(fwd.dot(sol), -1, 1)); // nose error against the true solution, noise free
     ai.jink += dt;
     if (ai.jink > 0.6) { ai.jink = 0; ai.noise.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar((1.25 - ai.skill) * (0.085 - difficulty * 0.035)); }
-    aim.normalize().add(ai.noise).normalize();
-    const off = Math.acos(clamp(fwd.dot(aim), -1, 1));
-    if (dist < 1100 && off < 0.05) fire = true;
-    j.lock = off < 0.4 && dist < 6500 ? j.lock + dt : 0;
-    if (j.lock > 3.2 + (1 - ai.skill) * 3.5 && dist > 700 && dist < 5500 && j.mslCd <= 0 && j.missiles > 0 && off < 0.3) shoot = true;
+    // wander is damped once the solution is tight — otherwise every burst flies wide by half the noise angle
+    aim.copy(sol).addScaledVector(ai.noise, solOff < 0.14 ? 0.3 : 1).normalize();
+    // ---- cannon first: the gun is the primary weapon, fired in readable bursts ----
+    const cone = 0.055 + (1 - ai.skill) * 0.05 + Math.min(0.03, dist * 0.000025);
+    const sighted = dist < GUN_RANGE && solOff < cone && j.ammo > 0;
+    ai.gunT = sighted ? Math.min(2, ai.gunT + dt) : Math.max(0, ai.gunT - dt * 2.5);
+    if (sighted && ai.gunT > 0.07) { // settle on the solution for a moment so the opening burst is not wasted
+      if (ai.burst > 0) { ai.burst -= dt; fire = true; if (ai.burst <= 0) ai.cool = 0.28 + Math.random() * 0.45; }
+      else if ((ai.cool -= dt) <= 0) ai.burst = 0.5 + Math.random() * 0.75;
+    } else { ai.burst = 0; ai.cool = Math.max(0, ai.cool - dt); }
+    if (fire) ai.mode = 'guns';
+    // ---- missiles: patient, long range only, never while the cannon is doing the work ----
+    j.lock = solOff < 0.3 && dist < 6000 ? j.lock + dt : 0;
+    const lockNeed = 4.4 + (1 - ai.skill) * 3.6;
+    if (j.lock > lockNeed && dist > MSL_MIN && dist < MSL_MAX && solOff < 0.16 && j.mslCd <= 0 && j.missiles > 0 && ai.gunT < 0.25) shoot = true;
     const closure = -(_c.normalize().dot(_vl.copy(t.vel).sub(j.vel)));
     wantSpeed = dist < 600 ? clamp(t.speed + 15, 190, 400) : dist < 2600 ? 265 : 390;
+    if (sighted) wantSpeed = clamp(t.speed + 20 + Math.max(0, dist - 320) * 0.07, 200, 420); // hold the saddle instead of blowing through
     c.brake = dist < 500 && closure > 60 ? 1 : 0;
     // merge avoidance
     if (dist < 160) { aim.add(_c.set(0, 1, 0).applyQuaternion(j.quat).multiplyScalar(1.2)).normalize(); }
-  } else { aim.copy(fwd); aim.y = 0; aim.normalize(); }
+  } else { aim.copy(fwd); aim.y = 0; aim.normalize(); j.lock = 0; }
   if (ai.evade > 0) { // break turn
     ai.mode = 'evade';
     _c.set(ai.evadeDir, 0.25, 0).applyQuaternion(j.quat); _c.y += 0.15;
