@@ -9,7 +9,8 @@ import { buildJetAssets, JetVisual, GUN } from './jetModel';
 import type { JetAssets } from './jetModel';
 import { EYE } from './jetTextures';
 import { Cockpit } from './cockpit';
-import { Jet, aiThink, flyAssisted, TURN_YAW, TURN_PITCH } from './sim';
+import { Jet, aiThink, flyAssisted, updateTurn, TURN_YAW, TURN_PITCH } from './sim';
+import type { TurnRequest } from './sim';
 import { Particles, Tracers, Missiles, Trails, Debris, Sparks } from './fx';
 import { Tutorial } from './tutorial';
 import type { TutState } from './tutorial';
@@ -38,7 +39,7 @@ export class Game {
   camQuat = new THREE.Quaternion(); camPos = new THREE.Vector3(); shake = 0; gLoc = 0; flash = 0; deadT = 0; warnPull = false;
   hudCtx: CanvasRenderingContext2D; fpsAvg = 60; dynScale = 1; dynT = 0; frameAcc = 0; lastUI = ''; lockTone = 0; w = 1; h = 1; hudScale = 1;
   windX = 0; windZ = 0; ft = 0.016; dtR = 0.0167;
-  ops: MissionDirector | null = null; radio: Radio | null = null; movieKey = -1; introT = 0; cineK = -1; cineAnchor = new THREE.Vector3(); result: { won: boolean; reason: string; time: number; kills: number } | null = null; track = 0; mSX = 0; mSY = 0;
+  ops: MissionDirector | null = null; radio: Radio | null = null; movieKey = -1; introT = 0; cineK = -1; cineAnchor = new THREE.Vector3(); result: { won: boolean; reason: string; time: number; kills: number } | null = null; track = 0; turn: TurnRequest = { x: 0, y: 0, held: false, mouse: false };
   trails!: Trails; debris!: Debris; tut: Tutorial | null = null; motes!: THREE.LineSegments; aimDir = new THREE.Vector3(0, 0, -1); hurt = 0; hitT = -9; killT = -9; hurtDirs: { a: number; t: number }[] = []; nearT = 0; flakT = 3; lcT = 9; lcSide = 1; boostK = 0; wasBoost = false; camDist = 17; mouseCam = 0; agl = 1000;
   trigCam = new THREE.PerspectiveCamera(5, 1, 0.01, 0.02); trigRT = new THREE.WebGLRenderTarget(1, 1);
   layerize(o: THREE.Object3D, layer: number) { o.traverse((c: any) => { c.layers.set(layer); if (c.castShadow) c.layers.enable(3); }); }
@@ -320,16 +321,8 @@ export class Game {
    *  channel holds a bank angle instead of a roll rate, and the request self-centres when the player lets go. */
   assist(p: Jet, dt: number) {
     const inp = this.input, c = p.ctrl, A = this.aimDir, o = inp.opts, f = p.forward(_a), sm = Math.hypot(inp.roll, inp.pitch);
-    // ---- turn request: stick / keys hold it, the mouse nudges it, everything recentres on release ----
-    if (sm > 0.02) { this.mSX = inp.roll * TURN_YAW; this.mSY = inp.pitch * TURN_PITCH; this.stickHeld = true; }
-    else if (inp.mx || inp.my) {
-      this.mSX = THREE.MathUtils.clamp(this.mSX + inp.mx * 1.6 * o.sens, -TURN_YAW, TURN_YAW);
-      this.mSY = THREE.MathUtils.clamp(this.mSY + inp.my * 1.6 * o.sens, -TURN_PITCH, TURN_PITCH);
-      this.stickHeld = false;
-    } else { // hands off: the jet flies itself straight and level again instead of circling for ever
-      const k = Math.max(0, 1 - dt * (this.stickHeld ? 7 : 3.5)); this.mSX *= k; this.mSY *= k; this.stickHeld = false;
-      if (Math.abs(this.mSX) < 1e-3) this.mSX = 0; if (Math.abs(this.mSY) < 1e-3) this.mSY = 0;
-    }
+    // ---- turn request: stick / keys are absolute, the mouse winds a virtual stick that recentres on its own ----
+    updateTurn(this.turn, inp.roll, inp.pitch, inp.mx, inp.my, o.sens, dt);
     inp.mx = inp.my = 0;
     const t = p.target; let onT = false;
     if (t && t.alive && o.aimAssist > 0) { // aim assist: nudge the turn request toward the gun solution
@@ -342,13 +335,13 @@ export class Game {
           const pull = Math.min(0.055, authority * (1 - a / R * 0.45) * 0.12);
           _qi.copy(p.quat).invert(); _lo.copy(_b).applyQuaternion(_qi);
           const k = pull * dt * 8; // per second, so the pull is a gentle lean and not a snap
-          this.mSX = THREE.MathUtils.clamp(this.mSX + Math.atan2(_lo.x, Math.max(-_lo.z, 0.05)) * k, -TURN_YAW, TURN_YAW);
-          this.mSY = THREE.MathUtils.clamp(this.mSY + Math.asin(THREE.MathUtils.clamp(_lo.y, -1, 1)) * k, -TURN_PITCH, TURN_PITCH);
+          this.turn.x = THREE.MathUtils.clamp(this.turn.x + Math.atan2(_lo.x, Math.max(-_lo.z, 0.05)) * k, -TURN_YAW, TURN_YAW);
+          this.turn.y = THREE.MathUtils.clamp(this.turn.y + Math.asin(THREE.MathUtils.clamp(_lo.y, -1, 1)) * k, -TURN_PITCH, TURN_PITCH);
         }
         onT = _b.angleTo(f) < 0.013 + 3.5 / d && d < 1350 && this.track > 0.3;
       }
     }
-    flyAssisted(p, this.mSX, this.mSY, A);
+    flyAssisted(p, this.turn.x, this.turn.y, A);
     // terrain guard: never let a relaxed stick fly into the ground
     let need = -9; for (const s of [0.8, 1.7, 2.8, 4.2]) { const h = Math.max(0, this.hAt(p.pos.x + p.vel.x * s, p.pos.z + p.vel.z * s)); need = Math.max(need, Math.atan2(h + 38 - p.pos.y, p.speed * s) + (s < 2 ? 0.1 : 0.02)); }
     const fp = Math.asin(THREE.MathUtils.clamp(p.vel.y / Math.max(p.speed, 1), -1, 1));
@@ -361,7 +354,6 @@ export class Game {
     if (o.autoGun && onT) c.fire = true;
     if (!t || !t.alive || o.aimAssist <= 0) this.track = Math.max(0, this.track - dt * 2);
   }
-  stickHeld = false;
   dirT = 4;
   /** Combat director: keeps a rotating pack hunting the player so there is always someone to fight or shake. */
   director(dt: number) {

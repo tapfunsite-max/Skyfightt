@@ -8,9 +8,36 @@ export const MASS = 19000, WING = 56, G0 = 9.81;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 /** Weapons doctrine: the cannon is the primary weapon out to SPRAY_RANGE, missiles are a long-range answer only. */
 const SPRAY_RANGE = 4200, MSL_MIN = 1600, MSL_MAX = 5200;
+export function updateTurn(st: TurnRequest, roll: number, pitch: number, mx: number, my: number, sens: number, dt: number) {
+  if (Math.hypot(roll, pitch) > 0.02) { // stick / keys: absolute while held
+    st.x = roll * TURN_YAW; st.y = pitch * TURN_PITCH; st.held = true; st.mouse = false; return;
+  }
+  if (mx || my) { // mouse: winds the virtual stick up as you drag
+    st.x = clamp(st.x + mx * MOUSE_GAIN * sens, -TURN_YAW, TURN_YAW);
+    st.y = clamp(st.y + my * MOUSE_GAIN * sens, -TURN_PITCH, TURN_PITCH);
+    st.held = false; st.mouse = true; return;
+  }
+  // hands off: a held stick recentres briskly, a mouse flick holds its turn for a moment and then levels out.
+  // The small deadzone matters: the soft-centre curve means a tenth of a request is still a big bank angle,
+  // so without it the jet would keep flying a lazy circle instead of rolling level.
+  // a released stick levels the wings briskly; a mouse flick carries its turn a little longer before levelling
+  const k = Math.max(0, 1 - dt * (st.mouse ? MOUSE_RECENTRE : STICK_RELEASE));
+  st.x *= k; st.y *= k; st.held = false;
+  if (Math.abs(st.x) < DEADZONE * TURN_YAW) st.x = 0;
+  if (Math.abs(st.y) < DEADZONE * TURN_PITCH) st.y = 0;
+}
 /** Assisted-flight limits: how far the controls may ask the nose to move, and how far the jet may bank.
  *  Everything the instructor does is bounded by these, so the aircraft can never roll like a wheel. */
-export const TURN_YAW = 0.55, TURN_PITCH = 0.45, MAX_BANK = 1.25, CURVE = 0.7;
+export const TURN_YAW = 0.55, TURN_PITCH = 0.45, MAX_BANK = 1.48, CURVE = 0.55;
+/** Mouse winding of the virtual stick: how fast a drag winds it up, how fast it recentres once idle,
+ *  and how fast a *held* stick snaps back to level when the player lets go. */
+// steering feel: a mouse stroke winds a virtual stick that holds its turn for a moment, a released key levels
+// the wings briskly, and the handledness curve keeps a little slop around centre so the jet flies straight
+export const MOUSE_GAIN = 2.8, MOUSE_RECENTRE = 0.55, STICK_RELEASE = 2.4, DEADZONE = 0.1;
+// turn authority: bank limit, response curve, and how hard the turn pulls / how much sink it will spend to
+// keep that pull from turning into a climb
+export const TURN_PULL = 0.5, TURN_SINK = 0.1;
+export interface TurnRequest { x: number; y: number; held: boolean; mouse: boolean }
 
 export class Jet {
   pos = new THREE.Vector3(); vel = new THREE.Vector3(); quat = new THREE.Quaternion(); omega = new THREE.Vector3();
@@ -132,12 +159,18 @@ export function aimFromRequest(j: Jet, turnX: number, turnY: number, out: THREE.
 export function flyAssisted(j: Jet, turnX: number, turnY: number, out: THREE.Vector3) {
   const c = j.ctrl;
   const bank = bankOf(j);
-  const t = clamp(turnX / TURN_YAW, -1, 1), want = Math.sign(t) * Math.pow(Math.abs(t), CURVE) * MAX_BANK; // soft-centre response
+  // soft-centre response with a deadzone: tiny requests mean wings-level, and it eases in from there
+  const t = clamp(turnX / TURN_YAW, -1, 1), a = Math.max(0, (Math.abs(t) - DEADZONE) / (1 - DEADZONE));
+  const want = Math.sign(t) * Math.pow(a, CURVE) * MAX_BANK;
   const wWant = clamp((want - bank) * 3.6, -1.8, 1.8), wNow = -j.omega.z; // rad/s of bank, current and wanted
   c.roll = clamp((wWant + (wWant - wNow) * 2.2) / 4.3, -1, 1);
-  // pitch: hold the bank (vertical-speed hold), follow the player's climb request, and pull/push against drift
-  const bankHold = 0.62 * (1 - Math.cos(bank)), climbErr = clamp(j.vel.y / 260, -1, 1);
-  c.pitch = clamp(bankHold * 1.7 + clamp(turnY, -1, 1) * 2.4 - climbErr * 1.6, -0.85, 1);
+  // pitch: hold a flight-path angle, and add the pull the turn itself needs. A banked jet has to keep the
+  // nose rotating or it just flies a straight line with the wings down, so the turn asks for a pull that
+  // grows with the bank; the flight-path loop then trims that pull so the turn cannot wind up into a climb.
+  const fpWant = clamp(turnY, -1, 1) * 0.5 - TURN_SINK * a;
+  const fpNow = Math.asin(clamp(j.vel.y / Math.max(j.speed, 1), -1, 1));
+  const pull = TURN_PULL * a * Math.sin(Math.abs(bank));
+  c.pitch = clamp((fpWant - fpNow) * 3.4 + 0.35 * (1 - Math.cos(bank)) + pull, -0.85, 1);
   c.yaw = 0;
   aimFromRequest(j, turnX, turnY, out);
 }
