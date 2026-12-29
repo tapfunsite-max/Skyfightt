@@ -33,10 +33,10 @@ export const TURN_YAW = 0.55, TURN_PITCH = 0.45, MAX_BANK = 1.48, CURVE = 0.55;
  *  and how fast a *held* stick snaps back to level when the player lets go. */
 // steering feel: a mouse stroke winds a virtual stick that holds its turn for a moment, a released key levels
 // the wings briskly, and the handledness curve keeps a little slop around centre so the jet flies straight
-export const MOUSE_GAIN = 2.8, MOUSE_RECENTRE = 0.55, STICK_RELEASE = 2.4, DEADZONE = 0.1;
+export const MOUSE_GAIN = 2.8, MOUSE_RECENTRE = 1.0, STICK_RELEASE = 2.4, DEADZONE = 0.1;
 // turn authority: bank limit, response curve, and how hard the turn pulls / how much sink it will spend to
 // keep that pull from turning into a climb
-export const TURN_PULL = 0.5, TURN_SINK = 0.1;
+export const TURN_RATE = 1.35; // rad/s at full deflection (~77 deg/s) -- arcade authority
 export interface TurnRequest { x: number; y: number; held: boolean; mouse: boolean }
 
 export class Jet {
@@ -121,6 +121,7 @@ export class Jet {
 
 const _pp = new THREE.Vector3(), _ds = new THREE.Vector3(), _lo = new THREE.Vector3(), _dl = new THREE.Vector3();
 const _up = new THREE.Vector3(), _rt = new THREE.Vector3(), _fw = new THREE.Vector3();
+const _yq = new THREE.Quaternion(), _upAxis = new THREE.Vector3(0, 1, 0);
 /** Fly-to-direction instructor: banks, pulls and levels so the nose converges on `aim` (unit, world space). */
 export function steerTo(j: Jet, aim: THREE.Vector3, gain = 1) {
   const c = j.ctrl, f = _a.set(0, 0, -1).applyQuaternion(j.quat), V = Math.max(j.speed, 90);
@@ -152,26 +153,35 @@ export function aimFromRequest(j: Jet, turnX: number, turnY: number, out: THREE.
   const yaw = Math.atan2(_fw.x, -_fw.z) + turnX, pit = clamp(fp * 0.8 + turnY, -0.95, 1.0);
   return out.set(Math.sin(yaw) * Math.cos(pit), Math.sin(pit), -Math.cos(yaw) * Math.cos(pit));
 }
-/** Assisted flight law. The control input asks for a *bank angle* (lateral) and a *climb rate* (vertical);
- *  the roll channel holds the bank, the pitch channel carries the bank so a turn stays level, and both are
- *  rate-damped. It cannot wind up, it cannot roll past the bank limit, and hands-off it flies straight and level.
+/** Assisted flight law. The control input asks for a *turn rate* (lateral) and a *flight-path angle*
+ *  (vertical). The wings roll into the turn for the look of it, but the turn itself is flown by rotating the
+ *  aircraft and its flight path about the vertical at the requested rate -- crisp, predictable, always level,
+ *  and it cannot wind up, roll past the bank limit or spiral. Hands-off it flies straight and level.
  *  `out` receives the aim point for the camera / pipper / aim assist. */
-export function flyAssisted(j: Jet, turnX: number, turnY: number, out: THREE.Vector3) {
+export function flyAssisted(j: Jet, turnX: number, turnY: number, out: THREE.Vector3, dt = 1 / 60) {
   const c = j.ctrl;
   const bank = bankOf(j);
   // soft-centre response with a deadzone: tiny requests mean wings-level, and it eases in from there
   const t = clamp(turnX / TURN_YAW, -1, 1), a = Math.max(0, (Math.abs(t) - DEADZONE) / (1 - DEADZONE));
-  const want = Math.sign(t) * Math.pow(a, CURVE) * MAX_BANK;
+  const f = Math.sign(t) * Math.pow(a, CURVE); // -1..1 turn demand
+  const want = f * MAX_BANK;
   const wWant = clamp((want - bank) * 3.6, -1.8, 1.8), wNow = -j.omega.z; // rad/s of bank, current and wanted
   c.roll = clamp((wWant + (wWant - wNow) * 2.2) / 4.3, -1, 1);
-  // pitch: hold a flight-path angle, and add the pull the turn itself needs. A banked jet has to keep the
-  // nose rotating or it just flies a straight line with the wings down, so the turn asks for a pull that
-  // grows with the bank; the flight-path loop then trims that pull so the turn cannot wind up into a climb.
-  const fpWant = clamp(turnY, -1, 1) * 0.5 - TURN_SINK * a;
+  // pitch holds a flight-path angle, with a little bank-carry so the nose comes round with the bank
+  const fpWant = clamp(turnY, -1, 1) * 0.5;
   const fpNow = Math.asin(clamp(j.vel.y / Math.max(j.speed, 1), -1, 1));
-  const pull = TURN_PULL * a * Math.sin(Math.abs(bank));
-  c.pitch = clamp((fpWant - fpNow) * 3.4 + 0.35 * (1 - Math.cos(bank)) + pull, -0.85, 1);
+  c.pitch = clamp((fpWant - fpNow) * 3.4 + 0.5 * (1 - Math.cos(bank)), -0.85, 1);
   c.yaw = 0;
+  // the turn itself: yaw the whole jet (and its velocity) about the vertical at the requested rate. Rotating
+  // the velocity too keeps the nose and the flight path together, so there is no skid and no climb.
+  const ang = f * TURN_RATE * clamp((j.speed - 45) / 85, 0, 1) * dt; // no pirouettes on the runway
+  if (ang) {
+    _yq.setFromAxisAngle(_upAxis, -ang);
+    j.quat.premultiply(_yq);
+    const vx = j.vel.x, vz = j.vel.z, cs = Math.cos(ang), sn = Math.sin(ang);
+    j.vel.x = vx * cs - vz * sn; j.vel.z = vx * sn + vz * cs;
+    j.omega.y *= 0.4; // the assist owns the turn, so the yaw damper must not add to it
+  }
   aimFromRequest(j, turnX, turnY, out);
 }
 

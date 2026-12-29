@@ -11,7 +11,7 @@ import { EYE } from './jetTextures';
 import { Cockpit } from './cockpit';
 import { Jet, aiThink, flyAssisted, updateTurn, TURN_YAW, TURN_PITCH } from './sim';
 import type { TurnRequest } from './sim';
-import { Particles, Tracers, Missiles, Trails, Debris, Sparks } from './fx';
+import { Particles, Tracers, Missiles, Trails, Debris, Sparks, MachFX } from './fx';
 import { Tutorial } from './tutorial';
 import type { TutState } from './tutorial';
 import { drawHUD } from './hud';
@@ -40,7 +40,7 @@ export class Game {
   hudCtx: CanvasRenderingContext2D; fpsAvg = 60; dynScale = 1; dynT = 0; frameAcc = 0; lastUI = ''; lockTone = 0; w = 1; h = 1; hudScale = 1;
   windX = 0; windZ = 0; ft = 0.016; dtR = 0.0167;
   ops: MissionDirector | null = null; radio: Radio | null = null; movieKey = -1; introT = 0; cineK = -1; cineAnchor = new THREE.Vector3(); result: { won: boolean; reason: string; time: number; kills: number } | null = null; track = 0; turn: TurnRequest = { x: 0, y: 0, held: false, mouse: false };
-  trails!: Trails; debris!: Debris; tut: Tutorial | null = null; motes!: THREE.LineSegments; aimDir = new THREE.Vector3(0, 0, -1); hurt = 0; hitT = -9; killT = -9; hurtDirs: { a: number; t: number }[] = []; nearT = 0; flakT = 3; lcT = 9; lcSide = 1; boostK = 0; wasBoost = false; camDist = 17; mouseCam = 0; agl = 1000;
+  trails!: Trails; debris!: Debris; tut: Tutorial | null = null; motes!: THREE.LineSegments; aimDir = new THREE.Vector3(0, 0, -1); hurt = 0; hitT = -9; killT = -9; hurtDirs: { a: number; t: number }[] = []; nearT = 0; flakT = 3; lcT = 9; lcSide = 1; boostK = 0; wasBoost = false; camDist = 17; mach = new Map<object, { fx: MachFX; acc: number; k: number; pm: number }>(); mouseCam = 0; agl = 1000;
   trigCam = new THREE.PerspectiveCamera(5, 1, 0.01, 0.02); trigRT = new THREE.WebGLRenderTarget(1, 1);
   layerize(o: THREE.Object3D, layer: number) { o.traverse((c: any) => { c.layers.set(layer); if (c.castShadow) c.layers.enable(3); }); }
   constructor(public canvas: HTMLCanvasElement, public hudCanvas: HTMLCanvasElement, public gfx: Gfx, public mission: Mission, public input: Input, public audio: GameAudio, public onUI: (s: UIState) => void) {
@@ -341,7 +341,7 @@ export class Game {
         onT = _b.angleTo(f) < 0.013 + 3.5 / d && d < 1350 && this.track > 0.3;
       }
     }
-    flyAssisted(p, this.turn.x, this.turn.y, A);
+    flyAssisted(p, this.turn.x, this.turn.y, A, dt);
     // terrain guard: never let a relaxed stick fly into the ground
     let need = -9; for (const s of [0.8, 1.7, 2.8, 4.2]) { const h = Math.max(0, this.hAt(p.pos.x + p.vel.x * s, p.pos.z + p.vel.z * s)); need = Math.max(need, Math.atan2(h + 38 - p.pos.y, p.speed * s) + (s < 2 ? 0.1 : 0.02)); }
     const fp = Math.asin(THREE.MathUtils.clamp(p.vel.y / Math.max(p.speed, 1), -1, 1));
@@ -416,6 +416,26 @@ export class Game {
           const on = (j.g > 4.2 || j.g < -2.5) && j.pos.distanceToSquared(this.camera.position) < 9e6, w = j.visual.assets.spec.wing.tip;
           for (const sg of [-1, 1]) { const key = sg < 0 ? 'trailL' : 'trailR'; if (on && !(j.torn === sg)) { _a.set(sg * w.x, w.y, w.te).applyQuaternion(j.quat).add(j.pos); j[key] = j[key] < 0 ? this.trails.begin(j, _a, 0.09, 0.42, 1.5, 0.62, 0) : this.trails.push(j[key], j, _a, 16); } else j[key] = -1; }
           if (j.g > 8 && j.visual.isHi && Math.random() < 0.8) { _a.set((Math.random() - 0.5) * 5, 0.7, 0.5 + Math.random() * 2).applyQuaternion(j.quat).add(j.pos); this.fx.emit(_a, j.vel.x * 0.96, j.vel.y * 0.96, j.vel.z * 0.96, 0.16, 1.4, 3.4, 0.5, 0.52, 0.55, 1, 0); }
+        }
+        { // transonic shock: vapour shell on the airframe and pressure ripples trailing off the burners
+          let m = this.mach.get(j);
+          if (!m) { const fx = new MachFX(); j.visual.group.add(fx.mesh); m = { fx, acc: 0, k: 0, pm: j.mach }; this.mach.set(j, m); }
+          const near = j.pos.distanceToSquared(this.camera.position) < 1.6e7;
+          m.k = m.fx.update(near ? j.ab : 0, j.mach, dt, this.time);
+          if (near && m.pm < 1 && j.mach >= 1 && j.ab > 0.4) { // go through the barrier: a shove and a boom
+            if (j.isPlayer) { this.shake = Math.min(1.2, this.shake + 0.25); this.audio.boost(); }
+          }
+          m.pm = j.mach;
+          if (j.isPlayer && this.view === 'cockpit') m.fx.mesh.visible = false; // don't shroud the cockpit view
+          if (m.k > 0.06 && this.gfx.particles > 0) {
+            m.acc += dt * (7 + 16 * m.k);
+            while (m.acc > 1) {
+              m.acc -= 1;
+              const R = Math.random, br = 0.5 + 0.5 * m.k;
+              _a.set((R() - 0.5) * 3, (R() - 0.5) * 2, 1.5 + R() * 4).applyQuaternion(j.quat).add(j.pos);
+              this.fx.emit(_a, j.vel.x * 0.16, j.vel.y * 0.16, j.vel.z * 0.16, 0.42 + R() * 0.3, 9 * br, 85 * br, 0.72, 0.86, 1.0, 2, 1.6, 0);
+            }
+          }
         }
         if (j.isPlayer) { this.agl = j.pos.y - gh; if (this.agl < 55 && Math.random() < 0.9) { const sea = this.hAt(j.pos.x, j.pos.z) < 0, k = 1 - this.agl / 60; for (const sg of [-1, 1]) { _a.set(j.pos.x + (Math.random() - 0.5) * 8 + sg * 4, gh + 0.5, j.pos.z + (Math.random() - 0.5) * 8); this.fx.emit(_a, j.vel.x * 0.12 + sg * 12, 14 * k + Math.random() * 9, j.vel.z * 0.12, 1.1 + Math.random() * 0.6, 2, 13, sea ? 0.8 : 0.4, sea ? 0.85 : 0.34, sea ? 0.88 : 0.25, 1, 1.4, -9); } } }
       } else {
